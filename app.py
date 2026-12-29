@@ -183,6 +183,7 @@ a{color:#06c}
 &nbsp;<a href="/download/domains.txt">下载域名名单</a>
 &nbsp;<a href="#" onclick="purgeCf();return false">踢掉 CF 官方 IP</a>
 &nbsp;<a href="#" onclick="resetDone();return false">重置已查标记</a>
+&nbsp;<a href="#" onclick="resetAll();return false" style="color:#c00">清空重来</a>
 &nbsp;<a href="/logout">退出</a></div>
 <div class="card"><b>加种子 IP</b>（一行一个，或空格/逗号分隔）
 <textarea id="seeds" placeholder="120.240.179.158"></textarea>
@@ -206,6 +207,12 @@ async function purgeCf(){
   if(!confirm('把名单里的 CF 官方 IP 全部踢掉？之后新滚出来的也会自动过滤。'))return;
   const r=await (await fetch('/api/purge-cf',{method:'POST'})).json();
   alert('踢掉 '+r.removed+' 个，还剩 '+r.left+' 个'); refresh();
+}
+async function resetAll(){
+  if(!confirm('IP、域名、已查标记全部清空，从种子重新开始？'))return;
+  const r=await fetch('/api/reset-all',{method:'POST'});
+  if(r.status===409){alert('正在滚，等这轮滚完再清');return;}
+  refresh();
 }
 async function resetDone(){
   if(!confirm('清空已反查标记？下一轮会从头反查。'))return;
@@ -308,6 +315,14 @@ class H(BaseHTTPRequestHandler):
             log(f"purged {len(ips) - len(kept)} CF official IPs, {len(kept)} left")
             self.send_body(json.dumps({"removed": len(ips) - len(kept),
                                        "left": len(kept)}), "application/json")
+        elif self.path == "/api/reset-all":
+            if state["running"]:
+                self.send_body('{"error":"running"}', "application/json", code=409)
+                return
+            for p in (IPS_F, DOM_F, DONE_F):
+                write_set(p, set())
+            log("all data cleared")
+            self.send_body('{"ok":true}', "application/json")
         elif self.path == "/api/reset-done":
             write_set(DONE_F, set())
             log("done marks reset")
