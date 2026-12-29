@@ -33,6 +33,22 @@ DOMAIN_RE = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net
 SKIP_SUFFIX = ("ip138.com", "dnsdblookup.com", "ipchaxun.com", "google.com",
                "baidu.com", "cloudflare.com", "w3.org", "schema.org")
 
+
+# Cloudflare official IPv4 ranges (cloudflare.com/ips) — excluded from results
+CF_RANGES = [ipaddress.ip_network(c) for c in [
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+]]
+
+def is_cf(ip):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in CF_RANGES)
+
 state = {"running": False, "log": [], "started": None, "round": 0}
 lock = threading.Lock()
 
@@ -125,7 +141,7 @@ def run_round():
             public = set()
             for ip in found_ips:
                 try:
-                    if ipaddress.ip_address(ip).is_global:
+                    if ipaddress.ip_address(ip).is_global and not is_cf(ip):
                         public.add(ip)
                 except ValueError:
                     pass
@@ -165,6 +181,7 @@ a{color:#06c}
 <button id="run" onclick="run()">开始滚一轮（最多500个）</button>
 &nbsp;<a href="/download/ips.txt">下载 IP 名单</a>
 &nbsp;<a href="/download/domains.txt">下载域名名单</a>
+&nbsp;<a href="#" onclick="purgeCf();return false">踢掉 CF 官方 IP</a>
 &nbsp;<a href="#" onclick="resetDone();return false">重置已查标记</a>
 &nbsp;<a href="/logout">退出</a></div>
 <div class="card"><b>加种子 IP</b>（一行一个，或空格/逗号分隔）
@@ -184,6 +201,11 @@ async function run(){await fetch('/api/run',{method:'POST'});refresh();}
 async function addSeeds(){
   const r=await (await fetch('/api/seeds',{method:'POST',body:seeds.value})).json();
   seedmsg.textContent='已添加 '+r.added+' 个，总数 '+r.total; seeds.value=''; refresh();
+}
+async function purgeCf(){
+  if(!confirm('把名单里的 CF 官方 IP 全部踢掉？之后新滚出来的也会自动过滤。'))return;
+  const r=await (await fetch('/api/purge-cf',{method:'POST'})).json();
+  alert('踢掉 '+r.removed+' 个，还剩 '+r.left+' 个'); refresh();
 }
 async function resetDone(){
   if(!confirm('清空已反查标记？下一轮会从头反查。'))return;
@@ -278,6 +300,14 @@ class H(BaseHTTPRequestHandler):
             write_set(IPS_F, ips | valid)
             self.send_body(json.dumps({"added": added, "total": len(ips | valid)}),
                            "application/json")
+        elif self.path == "/api/purge-cf":
+            ips = read_set(IPS_F)
+            kept = {ip for ip in ips if not is_cf(ip)}
+            write_set(IPS_F, kept)
+            write_set(DONE_F, {ip for ip in read_set(DONE_F) if not is_cf(ip)})
+            log(f"purged {len(ips) - len(kept)} CF official IPs, {len(kept)} left")
+            self.send_body(json.dumps({"removed": len(ips) - len(kept),
+                                       "left": len(kept)}), "application/json")
         elif self.path == "/api/reset-done":
             write_set(DONE_F, set())
             log("done marks reset")
